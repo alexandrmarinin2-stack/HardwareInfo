@@ -1,4 +1,4 @@
-﻿Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
@@ -170,7 +170,6 @@ $grid.DefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(8, 0, 8
 $grid.DefaultCellStyle.WrapMode = [System.Windows.Forms.DataGridViewTriState]::False
 $grid.RowTemplate.Height = 28
 
-# ВАЖНО: порядок добавления и BringToFront, чтобы верхняя/нижняя панели не перекрывали шапку таблицы
 $right.Controls.Add($grid)
 $right.Controls.Add($bottom)
 $right.Controls.Add($topBar)
@@ -228,6 +227,17 @@ function Add-Columns {
         $grid.Columns.Add($col) | Out-Null
     }
     $grid.Refresh()
+}
+
+function Get-WindowsFriendlyName {
+    $reg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $curBuild = [int]$reg.CurrentBuild
+    $isWin11 = $curBuild -ge 22000
+    $name = [string]$reg.ProductName
+    if ($isWin11 -and $name -like "Windows 10*") {
+        $name = $name -replace '^Windows 10', 'Windows 11'
+    }
+    return $name
 }
 
 # ---------- Температуры ----------
@@ -364,20 +374,20 @@ function Show-Temperatures {
 # ---------- Сведения о системе ----------
 function Show-SystemInfo {
     $reg  = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    $ver  = [Environment]::OSVersion.Version
+    $curBuild = [int]$reg.CurrentBuild
+    $ubr = [int]$reg.UBR
+    $build = "$curBuild.$ubr"
+
     $bb   = Get-CimInstance Win32_BaseBoard
     $bios = Get-CimInstance Win32_BIOS
     $cpu  = Get-CimInstance Win32_Processor | Select-Object -First 1
 
-    $build = "$($reg.CurrentBuild).$($reg.UBR)"
     $installDate = "-"
     if ($reg.InstallDate -and $reg.InstallDate -gt 0) {
         try { $installDate = [DateTimeOffset]::FromUnixTimeSeconds([int64]$reg.InstallDate).LocalDateTime.ToString("dd.MM.yyyy") } catch { }
     }
-    $edition = $reg.ProductName
-    if ($edition -notlike "*Windows 11*" -and $ver.Build -ge 22000) {
-        $edition = "Windows 11 $($reg.EditionID)"
-    }
+
+    $edition = Get-WindowsFriendlyName
 
     $fep = "-"
     try {
@@ -586,10 +596,11 @@ function Show-Updates {
     Add-SectionHeader "ВЕРСИЯ ОС" $colUpd
     try {
         $reg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-        $ver = [Environment]::OSVersion.Version
-        $build = "$($reg.CurrentBuild).$($reg.UBR)"
-        $winLabel = if ($reg.ProductName -like "*Windows 11*" -or $ver.Build -ge 22000) { "Windows 11" } else { $reg.ProductName }
-        Add-GridRow @("ОС", "Версия", "$winLabel $($reg.DisplayVersion)", "$build")
+        $curBuild = [int]$reg.CurrentBuild
+        $ubr = [int]$reg.UBR
+        $build = "$curBuild.$ubr"
+        $friendlyName = Get-WindowsFriendlyName
+        Add-GridRow @("ОС", "Версия", "$friendlyName $($reg.DisplayVersion)", "$build")
     } catch { Add-GridRow @("ОС", "Версия", "Недоступно", "-") }
 
     Add-SectionHeader "УСТАНОВЛЕННЫЕ ОБНОВЛЕНИЯ" $colUpd2
