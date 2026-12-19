@@ -41,8 +41,6 @@ $colGPU   = [System.Drawing.Color]::FromArgb(233, 30, 99)
 $colTemp  = [System.Drawing.Color]::FromArgb(255, 87, 34)
 $colNet   = [System.Drawing.Color]::FromArgb(64, 196, 255)
 $colNet2  = [System.Drawing.Color]::FromArgb(129, 199, 132)
-$colNet4  = [System.Drawing.Color]::FromArgb(206, 147, 216)
-$colNet6  = [System.Drawing.Color]::FromArgb(128, 203, 196)
 $colNet9  = [System.Drawing.Color]::FromArgb(174, 213, 129)
 $colSec   = [System.Drawing.Color]::FromArgb(255, 82, 82)
 $colSec2  = [System.Drawing.Color]::FromArgb(255, 167, 38)
@@ -77,7 +75,7 @@ $right.Padding = New-Object System.Windows.Forms.Padding(12, 0, 12, 0)
 $form.Controls.Add($right)
 $form.Controls.Add($left)
 
-# ---------- Верхняя полоса с заголовком раздела ----------
+# ---------- Верхняя полоса ----------
 $topBar = New-Object System.Windows.Forms.Panel
 $topBar.Dock = "Top"
 $topBar.Height = 42
@@ -117,20 +115,24 @@ function New-FlatButton {
     return $b
 }
 
-$btnRefresh = New-FlatButton -Text "Обновить" -Width 110 -Primary $true
+$btnRefresh = New-FlatButton -Text "Обновить" -Width 105 -Primary $true
 $btnRefresh.Location = New-Object System.Drawing.Point(0, 8)
 
-$btnSave = New-FlatButton -Text "Сохранить в TXT" -Width 140
-$btnSave.Location = New-Object System.Drawing.Point(120, 8)
+$btnCopy = New-FlatButton -Text "Копировать всё" -Width 130
+$btnCopy.Location = New-Object System.Drawing.Point(115, 8)
+
+$btnSave = New-FlatButton -Text "Сохранить в TXT" -Width 135
+$btnSave.Location = New-Object System.Drawing.Point(255, 8)
 
 $lblStatus = New-Object System.Windows.Forms.Label
 $lblStatus.Dock = "Right"
-$lblStatus.Width = 280
+$lblStatus.Width = 380
 $lblStatus.TextAlign = "MiddleRight"
 $lblStatus.ForeColor = $fgDim
 $lblStatus.Font = New-Object System.Drawing.Font("Segoe UI", 8)
 
 $bottom.Controls.Add($btnRefresh)
+$bottom.Controls.Add($btnCopy)
 $bottom.Controls.Add($btnSave)
 $bottom.Controls.Add($lblStatus)
 
@@ -161,7 +163,8 @@ $grid.AllowUserToAddRows = $false
 $grid.AllowUserToDeleteRows = $false
 $grid.AllowUserToResizeRows = $false
 $grid.SelectionMode = "FullRowSelect"
-$grid.MultiSelect = $false
+$grid.MultiSelect = $true
+$grid.ClipboardCopyMode = [System.Windows.Forms.DataGridViewClipboardCopyMode]::EnableAlwaysIncludeHeaderText
 $grid.DefaultCellStyle.BackColor = $bgGrid
 $grid.DefaultCellStyle.ForeColor = $fg
 $grid.DefaultCellStyle.SelectionBackColor = $accent
@@ -170,12 +173,22 @@ $grid.DefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(8, 0, 8
 $grid.DefaultCellStyle.WrapMode = [System.Windows.Forms.DataGridViewTriState]::False
 $grid.RowTemplate.Height = 28
 
+# Контекстное меню копирования
+$ctxMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$miCopyCell = New-Object System.Windows.Forms.ToolStripMenuItem("Копировать значение ячейки")
+$miCopyRow  = New-Object System.Windows.Forms.ToolStripMenuItem("Копировать строку")
+$miCopyAll  = New-Object System.Windows.Forms.ToolStripMenuItem("Копировать весь раздел")
+$ctxMenu.Items.Add($miCopyCell) | Out-Null
+$ctxMenu.Items.Add($miCopyRow)  | Out-Null
+$ctxMenu.Items.Add($miCopyAll)  | Out-Null
+$grid.ContextMenuStrip = $ctxMenu
+
 $right.Controls.Add($grid)
 $right.Controls.Add($bottom)
 $right.Controls.Add($topBar)
 $grid.BringToFront()
 
-# ---------- Вывод ----------
+# ---------- Вспомогательные функции ----------
 function Clear-Grid {
     $grid.Rows.Clear()
     $grid.Columns.Clear()
@@ -226,6 +239,7 @@ function Add-Columns {
         }
         $grid.Columns.Add($col) | Out-Null
     }
+    $grid.ClearSelection()
     $grid.Refresh()
 }
 
@@ -240,6 +254,67 @@ function Get-WindowsFriendlyName {
     return $name
 }
 
+function Get-SubnetMask {
+    param([int]$PrefixLength)
+    if ($PrefixLength -lt 0 -or $PrefixLength -gt 32) { return "-" }
+    $mask = [uint32]0
+    for ($i = 0; $i -lt $PrefixLength; $i++) {
+        $mask = $mask -bor ([uint32]1 -shl (31 - $i))
+    }
+    $bytes = [System.BitConverter]::GetBytes($mask)
+    [array]::Reverse($bytes)
+    return (New-Object System.Net.IPAddress(,$bytes)).IPAddressToString
+}
+
+function Format-Bytes {
+    param([double]$Bytes)
+    if ($Bytes -ge 1GB) { return ("{0:N2} GB" -f ($Bytes / 1GB)) }
+    elseif ($Bytes -ge 1MB) { return ("{0:N2} MB" -f ($Bytes / 1MB)) }
+    elseif ($Bytes -ge 1KB) { return ("{0:N2} KB" -f ($Bytes / 1KB)) }
+    else { return ("{0:N0} B" -f $Bytes) }
+}
+
+function Copy-GridToClipboard {
+    $sb = New-Object System.Text.StringBuilder
+    $headers = ($grid.Columns | ForEach-Object { $_.HeaderText }) -join "`t"
+    [void]$sb.AppendLine($headers)
+    foreach ($row in $grid.Rows) {
+        $cells = @()
+        foreach ($c in $row.Cells) { $cells += [string]$c.Value }
+        [void]$sb.AppendLine(($cells -join "`t"))
+    }
+    [System.Windows.Forms.Clipboard]::SetText($sb.ToString())
+    $lblStatus.Text = "Раздел скопирован в буфер ($(Get-Date -Format 'HH:mm:ss'))"
+}
+
+# Обработчики копирования
+$grid.Add_CellMouseDown({
+    param($s, $e)
+    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right -and $e.RowIndex -ge 0 -and $e.ColumnIndex -ge 0) {
+        try { $s.CurrentCell = $s.Rows[$e.RowIndex].Cells[$e.ColumnIndex] } catch { }
+    }
+})
+
+$miCopyCell.Add_Click({
+    if ($grid.CurrentCell -and $grid.CurrentCell.Value -ne $null) {
+        $val = [string]$grid.CurrentCell.Value
+        [System.Windows.Forms.Clipboard]::SetText($val)
+        $lblStatus.Text = "Скопировано значение: $val"
+    }
+})
+
+$miCopyRow.Add_Click({
+    if ($grid.CurrentRow) {
+        $vals = @()
+        foreach ($c in $grid.CurrentRow.Cells) { $vals += [string]$c.Value }
+        $txt = ($vals -join "`t").TrimEnd("`t")
+        [System.Windows.Forms.Clipboard]::SetText($txt)
+        $lblStatus.Text = "Строка скопирована в буфер ($(Get-Date -Format 'HH:mm:ss'))"
+    }
+})
+
+$miCopyAll.Add_Click({ Copy-GridToClipboard })
+
 # ---------- Температуры ----------
 function Get-TemperatureSensors {
     $result = @{
@@ -252,16 +327,21 @@ function Get-TemperatureSensors {
     }
 
     $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-    $dllPath = Join-Path $scriptDir "LibreHardwareMonitorLib.dll"
-    if (-not (Test-Path $dllPath)) {
-        try {
-            $exeDir = Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
-            $alt = Join-Path $exeDir "LibreHardwareMonitorLib.dll"
-            if (Test-Path $alt) { $dllPath = $alt }
-        } catch { }
+    $candidates = @(
+        (Join-Path $scriptDir "LibreHardwareMonitorLib.dll"),
+        (Join-Path ([System.AppDomain]::CurrentDomain.BaseDirectory) "LibreHardwareMonitorLib.dll")
+    )
+    try {
+        $exeDir = Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+        $candidates += (Join-Path $exeDir "LibreHardwareMonitorLib.dll")
+    } catch { }
+
+    $dllPath = $null
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path $c)) { $dllPath = $c; break }
     }
 
-    if (Test-Path $dllPath) {
+    if ($dllPath) {
         try {
             Add-Type -Path $dllPath
             $monitor = [LibreHardwareMonitor.Hardware.Computer]::new()
@@ -297,7 +377,7 @@ function Get-TemperatureSensors {
             $result.Error += ,@("LHM", "Ошибка загрузки DLL: $($_.Exception.Message)", "-")
         }
     } else {
-        $result.Error += ,@("LHM", "LibreHardwareMonitorLib.dll не найден рядом со скриптом", "-")
+        $result.Error += ,@("LHM", "LibreHardwareMonitorLib.dll не найден рядом со скриптом/EXE", "-")
     }
 
     if ($result.CPU.Count -eq 0 -and $result.Board.Count -eq 0) {
@@ -438,10 +518,74 @@ function Show-RAM {
 
 # ---------- Диски ----------
 function Show-Disks {
-    Add-Columns @("Модель","Тип","Объём GB","Интерфейс","Статус") @(300,90,100,110,100)
+    Add-Columns @("Диск / Модель","Тип / ФС","Всего GB","Занято GB","Свободно GB","Дополнительно") @(260,120,90,90,100,0)
+
+    # Собираем логические диски для расчёта занятого/свободного
+    $logicalMap = @{}
+    $logicalList = @()
+    try {
+        $logicalList = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop
+        foreach ($ld in $logicalList) {
+            $logicalMap[$ld.DeviceID] = $ld
+        }
+    } catch { }
+
     Add-SectionHeader "ФИЗИЧЕСКИЕ ДИСКИ" $colDisk
     foreach ($d in Get-PhysicalDisk) {
-        Add-GridRow @($d.FriendlyName, $d.MediaType, [math]::Round($d.Size/1GB,2), $d.BusType, $d.HealthStatus)
+        $totalGB = [math]::Round($d.Size / 1GB, 2)
+        $usedGB = $null
+        $freeGB = $null
+
+        try {
+            $parts = Get-Partition -DiskNumber $d.DeviceId -ErrorAction SilentlyContinue
+            $u = 0.0; $f = 0.0; $hasVol = $false
+            foreach ($p in $parts) {
+                if ($p.DriveLetter) {
+                    $key = "$($p.DriveLetter):"
+                    if ($logicalMap.ContainsKey($key)) {
+                        $ld = $logicalMap[$key]
+                        $sz = [double]$ld.Size / 1GB
+                        $fr = [double]$ld.FreeSpace / 1GB
+                        $u += ($sz - $fr)
+                        $f += $fr
+                        $hasVol = $true
+                    }
+                }
+            }
+            if ($hasVol) {
+                $usedGB = [math]::Round($u, 2)
+                $freeGB = [math]::Round($f, 2)
+            }
+        } catch { }
+
+        $usedStr = if ($usedGB -ne $null) { "{0:N2}" -f $usedGB } else { "-" }
+        $freeStr = if ($freeGB -ne $null) { "{0:N2}" -f $freeGB } else { "-" }
+        $extra = "Health: $($d.HealthStatus) | $($d.BusType)"
+        Add-GridRow @($d.FriendlyName, $d.MediaType, $totalGB, $usedStr, $freeStr, $extra)
+    }
+
+    Add-SectionHeader "ЛОГИЧЕСКИЕ ДИСКИ (ТОМА)" $colNet2
+    if ($logicalList.Count -eq 0) {
+        Add-GridRow @("Нет логических дисков", "-", "-", "-", "-", "-")
+    } else {
+        foreach ($ld in $logicalList) {
+            if (-not $ld.Size -or $ld.Size -le 0) { continue }
+            $total = [double]$ld.Size / 1GB
+            $free  = [double]$ld.FreeSpace / 1GB
+            $used  = $total - $free
+            $pctFree = if ($total -gt 0) { ($free / $total) * 100 } else { 0 }
+            $label = "$($ld.DeviceID)"
+            if ($ld.VolumeName) { $label += " ($($ld.VolumeName))" }
+            $extra = "{0:N1}% свободно" -f $pctFree
+            Add-GridRow @(
+                $label,
+                $(if ($ld.FileSystem) { $ld.FileSystem } else { "-" }),
+                ("{0:N2}" -f $total),
+                ("{0:N2}" -f $used),
+                ("{0:N2}" -f $free),
+                $extra
+            )
+        }
     }
     $grid.ClearSelection()
 }
@@ -475,59 +619,93 @@ function Show-Battery {
 
 # ---------- Сеть ----------
 function Show-Net {
-    Add-Columns @("Тип", "Параметр", "Значение", "Детали") @(150, 220, 170, 0)
+    Add-Columns @("Параметр", "Значение", "Детали") @(230, 340, 0)
 
-    Add-SectionHeader "АДАПТЕРЫ" $colNet
+    $activeAdapters = @()
     try {
-        foreach ($a in Get-NetAdapter -Physical -ErrorAction Stop) {
-            Add-GridRow @("Адаптер", $a.Name, $a.Status, "$($a.LinkSpeed)")
-        }
-    } catch { Add-GridRow @("Адаптер", "-", "Нет данных", "-") }
-
-    Add-SectionHeader "IP-АДРЕСА, МАСКА, ШЛЮЗ, DHCP" $colNet2
-    try {
-        $cfgs = Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.InterfaceAlias -notmatch 'Loopback|vEthernet' }
-        foreach ($cfg in $cfgs) {
-            $alias = $cfg.InterfaceAlias
-            $ip4   = $cfg.IPv4Address | Select-Object -First 1
-            $gw    = $cfg.IPv4DefaultGateway | Select-Object -First 1
-            $iface = Get-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue
-
-            $ipStr   = if ($ip4) { $ip4.IPAddress } else { "-" }
-            $maskStr = if ($ip4) { "/$($ip4.PrefixLength)" } else { "-" }
-            $gwStr   = if ($gw)  { $gw.NextHop } else { "-" }
-            $dhcpStr = if ($iface) {
-                if ($iface.Dhcp -eq 'Enabled') { "Включён" } else { "Выключен" }
-            } else { "-" }
-
-            Add-GridRow @("IP",    $alias, $ipStr,   "Маска: $maskStr")
-            Add-GridRow @("Шлюз",  $alias, $gwStr,   "-")
-            Add-GridRow @("DHCP",  $alias, $dhcpStr, $(if ($iface) { "Метрика: $($iface.InterfaceMetric)" } else { "-" }))
-        }
-    } catch { Add-GridRow @("IP", "-", "Нет данных", "-") }
-
-    Add-SectionHeader "DNS" $colNet4
-    try {
-        $dns = Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.ServerAddresses.Count -gt 0 }
-        foreach ($d in $dns) { Add-GridRow @("DNS", $d.InterfaceAlias, ($d.ServerAddresses -join ", "), "") }
+        $activeAdapters = Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' }
     } catch { }
 
-    Add-SectionHeader "WI-FI" $colNet6
-    try {
-        $wifi = netsh wlan show interfaces 2>$null
-        if ($wifi) {
-            $ssid   = ($wifi | Select-String '^\s*SSID\s*:').Line -replace '.*:\s*', ''
-            $signal = ($wifi | Select-String '^\s*Сигнал\s*:|^\s*Signal\s*:').Line -replace '.*:\s*', ''
-            $state  = ($wifi | Select-String '^\s*Состояние\s*:|^\s*State\s*:').Line -replace '.*:\s*', ''
-            if ($ssid) { Add-GridRow @("Wi-Fi", ($ssid -join ", "), "Сигнал: $signal", $state) }
+    if ($activeAdapters.Count -eq 0) {
+        Add-SectionHeader "АКТИВНЫЕ ИНТЕРФЕЙСЫ" $colNet
+        Add-GridRow @("Нет активных интерфейсов", "-", "Все адаптеры отключены или не найдены")
+    } else {
+        foreach ($a in $activeAdapters) {
+            Add-SectionHeader "ИНТЕРФЕЙС: $($a.Name)" $colNet
+            Add-GridRow @("Описание / статус", $a.InterfaceDescription, "$($a.Status) | $($a.LinkSpeed) | MAC: $($a.MacAddress)")
+
+            $cfg = $null
+            try { $cfg = Get-NetIPConfiguration -InterfaceAlias $a.Name -ErrorAction SilentlyContinue } catch { }
+
+            $ip4 = if ($cfg) { $cfg.IPv4Address | Select-Object -First 1 } else { $null }
+            if ($ip4) {
+                $mask = Get-SubnetMask -PrefixLength ([int]$ip4.PrefixLength)
+                Add-GridRow @("IPv4", "$($ip4.IPAddress) /$($ip4.PrefixLength)", "Маска: $mask")
+            } else {
+                Add-GridRow @("IPv4", "-", "Нет IPv4-адреса")
+            }
+
+            $gw = if ($cfg) { $cfg.IPv4DefaultGateway | Select-Object -First 1 } else { $null }
+            if ($gw) {
+                Add-GridRow @("Шлюз", $gw.NextHop, "Метрика: $($gw.RouteMetric)")
+            } else {
+                Add-GridRow @("Шлюз", "-", "-")
+            }
+
+            $iface = $null
+            try { $iface = Get-NetIPInterface -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue } catch { }
+            if ($iface) {
+                $dhcp = if ($iface.Dhcp -eq 'Enabled') { "Включён" } else { "Выключен" }
+                Add-GridRow @("DHCP", $dhcp, "Метрика интерфейса: $($iface.InterfaceMetric)")
+            } else {
+                Add-GridRow @("DHCP", "-", "-")
+            }
+
+            $dns = $null
+            try { $dns = Get-DnsClientServerAddress -InterfaceAlias $a.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue } catch { }
+            if ($dns -and $dns.ServerAddresses.Count -gt 0) {
+                Add-GridRow @("DNS", ($dns.ServerAddresses -join ", "), "")
+            } else {
+                Add-GridRow @("DNS", "-", "")
+            }
+
+            if ($a.Name -match 'Wi-Fi|Беспровод|Wireless' -or $a.InterfaceDescription -match 'Wi-Fi|Wireless|802\.11') {
+                try {
+                    $wifi = netsh wlan show interfaces 2>$null
+                    if ($wifi) {
+                        $ssid   = ($wifi | Select-String '^\s*SSID\s*:').Line -replace '.*:\s*', ''
+                        $signal = ($wifi | Select-String '^\s*Сигнал\s*:|^\s*Signal\s*:').Line -replace '.*:\s*', ''
+                        $state  = ($wifi | Select-String '^\s*Состояние\s*:|^\s*State\s*:').Line -replace '.*:\s*', ''
+                        if ($ssid) {
+                            Add-GridRow @("Wi-Fi", ($ssid -join ", "), "Сигнал: $signal | Состояние: $state")
+                        }
+                    }
+                } catch { }
+            }
+
+            try {
+                $st = Get-NetAdapterStatistics -Name $a.Name -ErrorAction Stop
+                if ($st) {
+                    Add-GridRow @("Трафик", "RX: $(Format-Bytes $st.ReceivedBytes)", "TX: $(Format-Bytes $st.SentBytes)")
+                }
+            } catch { }
         }
-    } catch { }
+    }
 
     Add-SectionHeader "ИНТЕРНЕТ" $colNet9
     try {
         $pub = (Invoke-RestMethod -Uri "https://api.ipify.org" -TimeoutSec 3 -ErrorAction Stop)
-        Add-GridRow @("Интернет", "Публичный IP", $pub, "")
-    } catch { Add-GridRow @("Интернет", "Публичный IP", "Не определён", "Нет доступа") }
+        Add-GridRow @("Публичный IP", $pub, "api.ipify.org")
+    } catch {
+        Add-GridRow @("Публичный IP", "Не определён", "Нет доступа/таймаут")
+    }
+
+    try {
+        $ping = Test-Connection -ComputerName 8.8.8.8 -Count 1 -Quiet -ErrorAction Stop
+        Add-GridRow @("Проверка 8.8.8.8", $(if ($ping) { "Доступен" } else { "Недоступен" }), "ICMP")
+    } catch {
+        Add-GridRow @("Проверка 8.8.8.8", "Недоступен", "ICMP")
+    }
     $grid.ClearSelection()
 }
 
@@ -699,6 +877,9 @@ $btnRefresh.Add_Click({
     $lblStatus.Text = "Обновлено: $(Get-Date -Format 'HH:mm:ss')"
 })
 
+# ---------- Копировать всё ----------
+$btnCopy.Add_Click({ Copy-GridToClipboard })
+
 # ---------- Сохранить в TXT ----------
 $btnSave.Add_Click({
     $dlg = New-Object System.Windows.Forms.SaveFileDialog
@@ -712,7 +893,7 @@ $btnSave.Add_Click({
         [void]$sb.AppendLine($headers)
         foreach ($row in $grid.Rows) {
             $cells = @()
-            foreach ($c in $row.Cells) { $cells += $c.Value }
+            foreach ($c in $row.Cells) { $cells += [string]$c.Value }
             [void]$sb.AppendLine(($cells -join "`t"))
         }
         $sb.ToString() | Out-File $dlg.FileName -Encoding UTF8
